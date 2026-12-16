@@ -32,31 +32,70 @@ class RiftPlus < Formula
   def install
     if build.head?
       system "cargo", "build", "--release", "--locked", "--bins"
-      bin.install "target/release/rift", "target/release/rift-cli"
       # A source build is unsigned, and macOS pins the Accessibility grant to
       # the binary's designated requirement -- an ad-hoc signature ties it to a
       # cdhash that every rebuild changes, so Accessibility is lost on each
       # upgrade. A release tarball avoids this only when CI signed it with a
       # certificate (the source repo's MACOS_SIGNING variable). An ad-hoc
       # release has the same problem, and the caveats say so.
-      ["rift", "rift-cli"].each do |program|
-        system "codesign", "--force", "--sign", "-", bin/program
+      if File.exist?("scripts/bundle-app.sh")
+        # The assembly the release workflow uses, so a --HEAD install has the
+        # same layout as a release one. The bundle is signed whole.
+        system "scripts/bundle-app.sh", "target/release/rift", "Rift.app"
+        system "codesign", "--force", "--sign", "-", "Rift.app"
+      else
+        cp "target/release/rift", "rift"
+        system "codesign", "--force", "--sign", "-", "rift"
       end
+      cp "target/release/rift-cli", "rift-cli"
+      system "codesign", "--force", "--sign", "-", "rift-cli"
       opoo "a --HEAD build is ad-hoc signed; expect to re-grant Accessibility after every upgrade"
+    end
+    # A release holds Rift.app from the first that ships the app on, and bare
+    # binaries before it. Both are installed as they come, so this formula can
+    # go out ahead of the release that changes the archive.
+    if File.directory?("Rift.app")
+      prefix.install "Rift.app"
+      bin.install_symlink prefix/"Rift.app/Contents/MacOS/rift"
+      bin.install "rift-cli"
     else
       bin.install "rift", "rift-cli"
     end
     pkgshare.install "rift.default.toml"
   end
 
+  # Installed as an app: rift runs from the bundle in the keg. Asked of the
+  # linked keg, which is the installed one even when the tap has a newer
+  # version than the Cellar holds.
+  def bundled?
+    keg = opt_prefix.exist? ? opt_prefix : prefix
+    (keg/"Rift.app").directory?
+  end
+
   # macOS keys a bare executable's Accessibility grant on its path as well as
   # its signature, and a keg's path carries the version -- opt_bin is only a
   # symlink into it. Every upgrade looked like a new program and asked for the
-  # grant again. The service runs a copy at a path that never changes. A
-  # certificate signature, the same in every release, then carries the grant
-  # from one version to the next. An ad-hoc one cannot: its requirement is the
+  # grant again. So a bare install's service runs a copy at a path that never
+  # changes, and a certificate signature, the same in every release, carries
+  # the grant from one version to the next. An app's grant is keyed on its
+  # bundle id and signature instead, so the app runs where it is installed.
+  # An ad-hoc signature carries nothing either way: its requirement is the
   # build's own hash.
   def service_binary
+    return opt_prefix/"Rift.app/Contents/MacOS/rift" if bundled?
+
+    var/"rift-plus/rift"
+  end
+
+  # What to approve under Accessibility.
+  def grant_target
+    return opt_prefix/"Rift.app" if bundled?
+
+    service_binary
+  end
+
+  # The fixed-path copy a bare install's service ran.
+  def legacy_service_copy
     var/"rift-plus/rift"
   end
 
@@ -73,6 +112,8 @@ class RiftPlus < Formula
   end
 
   def post_install
+    return if bundled?
+
     service_binary.dirname.mkpath
     staged = service_binary.dirname/".rift.new"
     rm staged if staged.exist?
@@ -118,12 +159,37 @@ class RiftPlus < Formula
 
       To run it under launchd:
         brew services start rift-plus
-
-      The service runs its own copy of rift, #{service_binary}, whose path
-      stays the same across upgrades so the Accessibility grant can too. It is
-      that entry you approve; if an older `rift` from the Cellar is still
-      listed there, it can be removed.
     EOS
+
+    text += if bundled?
+      <<~EOS
+
+        rift is installed as an app, #{grant_target}, and the service runs
+        it there. macOS keys its Accessibility grant on the app rather than on
+        a path, so the grant carries across upgrades. It is the `rift` entry
+        for that app you approve.
+      EOS
+    else
+      <<~EOS
+
+        The service runs its own copy of rift, #{service_binary}, whose path
+        stays the same across upgrades so the Accessibility grant can too. It is
+        that entry you approve; if an older `rift` from the Cellar is still
+        listed there, it can be removed.
+      EOS
+    end
+
+    if bundled? && legacy_service_copy.exist?
+      text += <<~EOS
+
+        Coming from a release before the app: approve rift once more, as the
+        app is new to macOS, then restart the service so it runs the app:
+          brew services restart rift-plus
+        The old entry, for #{legacy_service_copy}, can then be removed from
+        Accessibility, and the copy itself deleted:
+          rm #{legacy_service_copy}
+      EOS
+    end
 
     if adhoc_signed?
       text += <<~EOS
@@ -132,7 +198,7 @@ class RiftPlus < Formula
         ad-hoc binary's grant to that exact build, so after every upgrade the
         Accessibility entry no longer matches, even if it still shows as
         allowed. rift then exits at start and launchd keeps restarting it.
-        After each upgrade, remove the entry (-), add #{service_binary}
+        After each upgrade, remove the entry (-), add #{grant_target}
         again (+), and:
           brew services restart rift-plus
       EOS
@@ -177,7 +243,8 @@ class RiftPlus < Formula
   end
 
   service do
-    run var/"rift-plus/rift"
+    # The service block sees only a few of the formula's paths; f is the rest.
+    run f.service_binary
     environment_variables PATH: std_service_path_env, LANG: "en_US.UTF-8"
     keep_alive true
     process_type :interactive
