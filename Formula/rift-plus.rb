@@ -1,10 +1,10 @@
 class RiftPlus < Formula
   desc "Tiling window manager for macOS (rift fork with extra patches)"
   homepage "https://github.com/performave/rift-plus"
-  version "0.5.10-plus.9"
+  version "0.8.6-plus.1"
   # Interpolated so the release workflow only has to rewrite `version`.
   url "https://github.com/performave/rift-plus/releases/download/v#{version}/rift-plus-universal-macos-#{version}.tar.gz"
-  sha256 "0b4c52b62f3dfc0b83908fd49490e1dfa55250fbc66883927e254f96761dff90"
+  sha256 "400c6b95f1bfa4f920601acc1dbaa7c0f3951e1bd6774fe9d0c58d7234b3704a"
   license "Apache-2.0"
 
   # Only a --HEAD build compiles anything; release installs are a prebuilt
